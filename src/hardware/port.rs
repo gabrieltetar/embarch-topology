@@ -281,16 +281,17 @@ impl std::fmt::Display for NotFound {
             ),
             ExcludingRule::DeclaredSerial => write!(
                 f,
-                " — the declared link port serial no longer matches any attached port; clear it \
-                 with `embarch-api dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab \
-                 (falls back to the enrolled probe's own serial), or declare the current serial \
-                 the same way"
+                " — the declared link port serial no longer matches any attached port; declare \
+                 the current serial with `embarch-api dev-bench-link --serial` (MCP \
+                 `dev_bench_link`) or the UI's Topology tab. Core has no clear for a declared \
+                 serial yet"
             ),
             ExcludingRule::DeclaredInterface => write!(
                 f,
-                " — the declared link port interface matches no attached port; clear it with \
-                 `embarch-api dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab, or \
-                 declare the current interface the same way"
+                " — the declared link port interface matches no attached port; declare the \
+                 current interface with `embarch-api dev-bench-link --interface` (MCP \
+                 `dev_bench_link`) or the UI's Topology tab. Core has no clear for a declared \
+                 interface yet"
             ),
             // Handled before the shared prefix above.
             ExcludingRule::ControlPortIdentity => Ok(()),
@@ -1010,7 +1011,9 @@ mod tests {
         let not_found = err.downcast_ref::<NotFound>().expect("NotFound");
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredSerial);
         let msg = format!("{not_found}");
-        assert!(msg.contains("dev_bench_link"), "{msg}");
+        assert!(msg.contains("dev-bench-link --serial"), "{msg}");
+        assert!(msg.contains("no clear for a declared serial"), "{msg}");
+        assert!(!msg.contains("--clear"), "{msg}");
         assert_no_core_blocked_fix(&msg);
     }
 
@@ -1024,7 +1027,9 @@ mod tests {
         let not_found = err.downcast_ref::<NotFound>().expect("NotFound");
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredInterface);
         let msg = format!("{not_found}");
-        assert!(msg.contains("dev_bench_link"), "{msg}");
+        assert!(msg.contains("dev-bench-link --interface"), "{msg}");
+        assert!(msg.contains("no clear for a declared interface"), "{msg}");
+        assert!(!msg.contains("--clear"), "{msg}");
         assert_no_core_blocked_fix(&msg);
     }
 
