@@ -218,8 +218,8 @@ impl std::fmt::Display for NotEnrolled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "no board enrolled under role '{}' — enroll it first (`embarch-topology enroll`), \
-             with only this board's probe attached",
+            "no board enrolled under role '{}' — enroll it first with `embarch-api enroll-probe` (MCP `enroll_probe`) or the UI's \
+             Topology tab, with only this board's probe attached",
             self.role
         )
     }
@@ -446,8 +446,8 @@ fn enrolled_as(known: &EnrolledBoard) -> String {
 pub fn validate_serial_timed(serial: &str) -> Result<Validation> {
     let known = enrollment::find(serial)?.with_context(|| {
         format!(
-            "probe '{serial}' is not enrolled — enroll it first (`embarch-topology enroll`), \
-             with only this board's probe attached"
+            "probe '{serial}' is not enrolled — enroll it first with `embarch-api enroll-probe` (MCP \
+             `enroll_probe`) or the UI's Topology tab, with only this board's probe attached"
         )
     })?;
     let (board, validated_at_utc_ms, halts) = validate_known_timed(known)?;
@@ -519,8 +519,8 @@ pub fn check_requested_chip(
 pub fn validate_serial_for_chip(serial: &str, requested_chip: &str) -> Result<Validation> {
     let known = enrollment::find(serial)?.with_context(|| {
         format!(
-            "probe '{serial}' is not enrolled — enroll it first (`embarch-topology enroll`), \
-             with only this board's probe attached"
+            "probe '{serial}' is not enrolled — enroll it first with `embarch-api enroll-probe` (MCP \
+             `enroll_probe`) or the UI's Topology tab, with only this board's probe attached"
         )
     })?;
     check_requested_chip(&known, requested_chip).map_err(anyhow::Error::new)?;
@@ -754,6 +754,13 @@ pub fn enroll_reporting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn not_enrolled_names_a_fix_that_works_while_core_runs() {
+        let msg = NotEnrolled { role: "dut".into() }.to_string();
+        assert!(msg.contains("enroll_probe") && msg.contains("Topology tab"), "{msg}");
+        assert!(!msg.contains("embarch-topology"), "{msg}");
+    }
 
     fn board() -> EnrolledBoard {
         EnrolledBoard {

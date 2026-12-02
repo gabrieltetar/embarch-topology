@@ -261,7 +261,7 @@ impl std::fmt::Display for NotFound {
                 f,
                 "no embarch-dev-bench serial port found (0 serial port(s) visible) — this looks \
                  like WSL2, and 0 ports visible almost always means Core (and this port scan) is \
-                 running on the wrong host, not that every cable fell out: run `embarch-topology \
+                 running on the wrong host, not that every cable fell out: run `embarch \
                  status` to see whether Core resolved on the Windows host instead, then `usbipd \
                  attach` the board from there. If dev-bench really is meant to be reachable from \
                  here, check its USB connection."
@@ -282,23 +282,23 @@ impl std::fmt::Display for NotFound {
             ExcludingRule::DeclaredSerial => write!(
                 f,
                 " — the declared link port serial no longer matches any attached port; clear it \
-                 with `embarch-topology set-dev-bench-link --clear-serial` (falls back to the \
-                 enrolled probe's own serial), or declare the current one with `embarch-topology \
-                 set-dev-bench-link --serial <serial>`"
+                 with `embarch-api dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab \
+                 (falls back to the enrolled probe's own serial), or declare the current serial \
+                 the same way"
             ),
             ExcludingRule::DeclaredInterface => write!(
                 f,
                 " — the declared link port interface matches no attached port; clear it with \
-                 `embarch-topology set-dev-bench-link --clear-interface`, or declare the current \
-                 one with `embarch-topology set-dev-bench-link --interface <n>`"
+                 `embarch-api dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab, or \
+                 declare the current interface the same way"
             ),
             // Handled before the shared prefix above.
             ExcludingRule::ControlPortIdentity => Ok(()),
             ExcludingRule::Other => write!(
                 f,
                 " — a matching probe/board is attached but enrollment's dev-bench-role fallback \
-                 excluded it; re-enroll dev-bench (`embarch-topology enroll --role dev-bench`) \
-                 with only its own probe attached"
+                 excluded it; re-enroll dev-bench (`embarch-api enroll-probe`, MCP `enroll_probe`, or the UI's \
+                 Topology tab) with only its own probe attached"
             ),
         }
     }
@@ -559,10 +559,10 @@ pub fn select(ports: &[SerialPortInfo], filter: &Filter) -> Result<DetectedPort>
             bail!(
                 "ambiguous embarch-dev-bench detection — {} candidate ports match:\n{}\nif \
                  dev-bench's runtime link is on its own USB device (a UART bridge, separate from \
-                 its JTAG probe), declare that port's own serial with `embarch-topology \
-                 set-dev-bench-link --serial <serial>`; otherwise re-enroll the intended board's \
-                 serial via `embarch-topology enroll --role dev-bench`, or physically disconnect \
-                 the other candidate",
+                 its JTAG probe), declare that port's own serial with `embarch-api \
+                 dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab; otherwise \
+                 re-enroll the intended board's serial via `embarch-api enroll-probe` (MCP \
+                 `enroll_probe`), or physically disconnect the other candidate",
                 candidates.len(),
                 describe(&candidates)
             );
@@ -583,8 +583,8 @@ pub fn select(ports: &[SerialPortInfo], filter: &Filter) -> Result<DetectedPort>
         tracing::warn!(
             "{} VCOM interfaces on one J-Link ({:?}) match and nothing declared narrows them; \
              GUESSING the lowest interface index ({}). If dev-bench does not answer, this is the \
-             first thing to suspect — declare the right one with `embarch-topology \
-             set-dev-bench-link --interface <n>`.\n{}",
+             first thing to suspect — declare the right one with `embarch-api \
+             dev-bench-link` (MCP `dev_bench_link`) or the UI's Topology tab.\n{}",
             candidates.len(),
             candidates[0].serial_number,
             candidates[0].port_name,
@@ -830,6 +830,42 @@ mod tests {
     use super::*;
     use serialport::UsbPortInfo;
 
+    pub(crate) fn assert_no_core_blocked_fix(msg: &str) {
+        for refused in [
+            "embarch-topology enroll",
+            "embarch-topology unenroll",
+            "embarch-topology set-board",
+            "embarch-topology validate",
+            "embarch-topology set-dev-bench-link",
+            "embarch-topology status",
+            "set-dev-bench-link",
+        ] {
+            assert!(!msg.contains(refused), "{refused}: {msg}");
+        }
+    }
+
+    #[test]
+    fn the_other_and_ambiguous_messages_name_a_fix_that_works_while_core_runs() {
+        let other = NotFound {
+            candidate_vid_ports_seen: 1,
+            total_ports_seen: 1,
+            excluding_rule: ExcludingRule::Other,
+            likely_wsl2: false,
+        };
+        let msg = format!("{other}");
+        assert!(msg.contains("enroll_probe"), "{msg}");
+        assert_no_core_blocked_fix(&msg);
+
+        let ports = vec![
+            usb("/dev/ttyACM0", SEGGER_VID, Some("J-Link"), None, Some(0)),
+            usb("/dev/ttyACM1", SILABS_VID, Some("CP210x"), None, Some(0)),
+        ];
+        let err = select(&ports, &default_filter()).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("ambiguous") && msg.contains("dev_bench_link"), "{msg}");
+        assert_no_core_blocked_fix(&msg);
+    }
+
     fn usb(
         port_name: &str,
         vid: u16,
@@ -937,7 +973,8 @@ mod tests {
             msg.find("WSL2").unwrap() < msg.find("USB connection").unwrap(),
             "the split-host possibility must come before the cable check: {msg}"
         );
-        assert!(msg.contains("embarch-topology status"), "{msg}");
+        assert!(msg.contains("`embarch status`"), "{msg}");
+        assert_no_core_blocked_fix(&msg);
     }
 
     /// Zero ports and "ports visible but none match a recognized VID" are
@@ -973,7 +1010,8 @@ mod tests {
         let not_found = err.downcast_ref::<NotFound>().expect("NotFound");
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredSerial);
         let msg = format!("{not_found}");
-        assert!(msg.contains("set-dev-bench-link --clear-serial"), "{msg}");
+        assert!(msg.contains("dev_bench_link"), "{msg}");
+        assert_no_core_blocked_fix(&msg);
     }
 
     /// Fixture test: a declared link interface that matches nothing routes
@@ -986,7 +1024,8 @@ mod tests {
         let not_found = err.downcast_ref::<NotFound>().expect("NotFound");
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredInterface);
         let msg = format!("{not_found}");
-        assert!(msg.contains("set-dev-bench-link --clear-interface"), "{msg}");
+        assert!(msg.contains("dev_bench_link"), "{msg}");
+        assert_no_core_blocked_fix(&msg);
     }
 
     /// Fixture test: no candidate VID at all keeps the original generic
