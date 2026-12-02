@@ -24,11 +24,15 @@ jobs:
         run: cargo test --locked --features hardware
       - name: cargo test (+ bin)
         run: cargo test --locked --features bin
+      - name: cargo test (software,wire — what embarch-core-client, embarch-ui and embarch-umbrella build)
+        run: cargo test --locked --no-default-features --features software,wire
 
       - name: clippy (bin, the widest feature set)
         run: cargo clippy --locked --features bin --all-targets -- -D warnings
       - name: clippy (embarch-core's real config)
         run: cargo clippy --locked --no-default-features --features hardware --all-targets -- -D warnings
+      - name: clippy (software,wire — the consumer config)
+        run: cargo clippy --locked --no-default-features --features software,wire --all-targets -- -D warnings
 
       - name: confirm embarch-core's real config never pulls in reqwest/rustls/aws-lc-sys
         run: |
