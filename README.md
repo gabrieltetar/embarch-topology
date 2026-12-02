@@ -9,7 +9,7 @@ Current truth: [`embarch-doc/embarch-topology/spec.md`](../embarch-doc/embarch-t
 
 ## What this is
 
-Two things built from one codebase:
+Two things built from one codebase, with four Cargo features (`software`, `hardware`, `wire`, `bin`):
 
 1. **A shared Rust library** (`src/`) that `embarch-core`, `embarch-api`, and
    `embarch-umbrella` all depend on as a plain path dependency and call
@@ -30,7 +30,17 @@ Two things built from one codebase:
      (`cargo tree --no-default-features --features hardware`) carries
      neither `reqwest` nor its transitive `aws-lc-sys` (a real C-toolchain
      dependency, irrelevant to Core's own hardware-facing job).
-2. **A thin `embarch-topology` binary** (`bin/`, `features = ["bin"]`): a
+   - `wire` (opt-in — `features = ["wire"]`): the wire types the hardware
+     half produces (`EnrolledBoard`, `Alert`, `DetectedPort`, `SignalLink`,
+     `Route`, `SignalDirection`) and nothing that reads a probe or a serial
+     port. Pure serde: no `probe-rs`, no `serialport`, no C toolchain.
+     `hardware` implies it, so `embarch-core` is unaffected; it exists so a
+     consumer forbidden from linking `probe-rs` (decision 31 —
+     `embarch-api`'s `embarch-core-client`, `embarch-ui`,
+     `embarch-umbrella`) can name the very types Core serves rather than
+     hand-mirroring them.
+2. **A thin `embarch-topology` binary** (`bin/`, `bin` feature,
+   `features = ["bin"]`; implies `hardware` and `software`): a
    CLI wrapping the exact same library functions, for a human to inspect or
    fix things directly. Used to also serve a loopback-only local web UI
    (`ui` subcommand) — retired 2026-08-24 in favor of `embarch-ui`'s
@@ -45,6 +55,7 @@ already established for this suite):
 ```toml
 embarch-topology = { path = "../embarch-topology" }                                                    # software-topology only (default)
 embarch-topology = { path = "../embarch-topology", default-features = false, features = ["hardware"] } # hardware-topology only (embarch-core)
+embarch-topology = { path = "../embarch-topology", default-features = false, features = ["software", "wire"] } # software topology + wire types, no probe-rs (embarch-core-client, so embarch-ui and embarch-umbrella too)
 ```
 
 ## Building the CLI
@@ -60,6 +71,7 @@ cargo run --features bin -- status
 cargo test                                             # software-topology logic only (default)
 cargo test --no-default-features --features hardware   # embarch-core's real config
 cargo test --features hardware                         # both, default features still on
+cargo test --no-default-features --features software,wire   # embarch-core-client's real config (also build and clippy -D warnings)
 ```
 
 No hardware or elevated privileges are needed for `cargo test`. Live
