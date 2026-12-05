@@ -283,15 +283,17 @@ impl std::fmt::Display for NotFound {
                 f,
                 " — the declared link port serial no longer matches any attached port; declare \
                  the current serial with `embarch-api dev-bench-link --serial` (MCP \
-                 `dev_bench_link`) or the UI's Topology tab. Core has no clear for a declared \
-                 serial yet"
+                 `dev_bench_link`) or the UI's Topology tab, or forget it with `embarch-api \
+                 dev-bench-link --clear-serial` (MCP `dev_bench_link` `clear_serial`) \
+                 while Core runs, `embarch-topology set-dev-bench-link --clear-serial` while it does not"
             ),
             ExcludingRule::DeclaredInterface => write!(
                 f,
                 " — the declared link port interface matches no attached port; declare the \
                  current interface with `embarch-api dev-bench-link --interface` (MCP \
-                 `dev_bench_link`) or the UI's Topology tab. Core has no clear for a declared \
-                 interface yet"
+                 `dev_bench_link`) or the UI's Topology tab, or forget it with `embarch-api \
+                 dev-bench-link --clear-interface` (MCP `dev_bench_link` `clear_interface`) \
+                 while Core runs, `embarch-topology set-dev-bench-link --clear-interface` while it does not"
             ),
             // Handled before the shared prefix above.
             ExcludingRule::ControlPortIdentity => Ok(()),
@@ -1012,9 +1014,9 @@ mod tests {
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredSerial);
         let msg = format!("{not_found}");
         assert!(msg.contains("dev-bench-link --serial"), "{msg}");
-        assert!(msg.contains("no clear for a declared serial"), "{msg}");
-        assert!(!msg.contains("--clear"), "{msg}");
-        assert_no_core_blocked_fix(&msg);
+        assert!(msg.contains("embarch-api dev-bench-link --clear-serial"), "{msg}");
+        assert!(msg.contains("embarch-topology set-dev-bench-link --clear-serial"), "{msg}");
+        assert!(!msg.contains("no clear"), "{msg}");
     }
 
     /// Fixture test: a declared link interface that matches nothing routes
@@ -1028,9 +1030,9 @@ mod tests {
         assert_eq!(not_found.excluding_rule, ExcludingRule::DeclaredInterface);
         let msg = format!("{not_found}");
         assert!(msg.contains("dev-bench-link --interface"), "{msg}");
-        assert!(msg.contains("no clear for a declared interface"), "{msg}");
-        assert!(!msg.contains("--clear"), "{msg}");
-        assert_no_core_blocked_fix(&msg);
+        assert!(msg.contains("embarch-api dev-bench-link --clear-interface"), "{msg}");
+        assert!(msg.contains("embarch-topology set-dev-bench-link --clear-interface"), "{msg}");
+        assert!(!msg.contains("no clear"), "{msg}");
     }
 
     /// Fixture test: no candidate VID at all keeps the original generic
