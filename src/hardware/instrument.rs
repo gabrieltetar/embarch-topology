@@ -1,6 +1,3 @@
-//! **Bench instruments driven over a USB serial line**: an electronic load,
-//! a lab supply, anything that speaks SCPI. Decision 49.
-//!
 //! **Declared, never detected**, for the same reason as a DUT's bootload ports
 //! (decision 36): a USB-UART bridge's VID:PID is shared by every device built
 //! on that chip, and some bridges carry no USB serial number at all. So an
@@ -24,14 +21,47 @@ use super::bootload::UsbPortId;
 #[cfg(feature = "hardware")]
 use super::bootload::find_in;
 
-/// How an instrument is spoken to. One variant today; an enum so a second
-/// protocol is a new variant rather than a reinterpretation of this one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InstrumentProtocol {
     /// One text line per command; a query's reply is one line back.
     #[default]
     Scpi,
+    #[serde(rename = "usbpd-analyzer")]
+    UsbPdAnalyzer,
+}
+
+impl InstrumentProtocol {
+    pub const ALL: &'static [InstrumentProtocol] = &[InstrumentProtocol::Scpi, InstrumentProtocol::UsbPdAnalyzer];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InstrumentProtocol::Scpi => "scpi",
+            InstrumentProtocol::UsbPdAnalyzer => "usbpd-analyzer",
+        }
+    }
+
+    pub fn is_serial(self) -> bool {
+        matches!(self, InstrumentProtocol::Scpi)
+    }
+}
+
+impl std::fmt::Display for InstrumentProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for InstrumentProtocol {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let wanted = s.trim().to_ascii_lowercase();
+        InstrumentProtocol::ALL.iter().copied().find(|p| p.as_str() == wanted).ok_or_else(|| {
+            let names: Vec<&str> = InstrumentProtocol::ALL.iter().map(|p| p.as_str()).collect();
+            format!("instrument protocol `{s}` is not one of {}", names.join(", "))
+        })
+    }
 }
 
 /// The longest name an instrument may have: it is a URL path segment.
@@ -206,8 +236,8 @@ pub struct Instrument {
     pub name: String,
     #[serde(default)]
     pub protocol: InstrumentProtocol,
-    /// The USB serial identity it enumerates as.
     pub port: UsbPortId,
+    #[serde(default)]
     pub baud: u32,
     /// Appended to every line written. An instrument that ignores a line
     /// ended by CR alone needs LF here.
@@ -261,8 +291,21 @@ impl Instrument {
                 self.name
             ));
         }
-        if self.baud == 0 {
+        if self.protocol.is_serial() && self.baud == 0 {
             return Err(format!("instrument `{}` has baud 0", self.name));
+        }
+        if !self.protocol.is_serial() {
+            let written = [
+                ("ack_ok", self.ack_ok.is_some()),
+                ("ack_err", self.ack_err.is_some()),
+                ("safe_off", !self.safe_off.is_empty()),
+            ];
+            if let Some((what, _)) = written.iter().find(|(_, set)| *set) {
+                return Err(format!(
+                    "instrument `{}` is a {} and is never written a line, so its {what} would decide nothing; leave it out",
+                    self.name, self.protocol
+                ));
+            }
         }
         for (what, t) in [("write_terminator", &self.write_terminator), ("read_terminator", &self.read_terminator)] {
             if t.is_empty() || t.len() > 4 {
@@ -580,6 +623,35 @@ mod tests {
         let mut i = load("eload", "1a86:7523");
         i.ack_err = i.ack_ok.clone();
         assert!(i.check().is_err());
+    }
+
+    #[test]
+    fn an_analyzer_has_no_baud_and_is_never_written_a_line() {
+        let json = r#"{"name":"pd","protocol":"usbpd-analyzer","port":{"vid":1204,"pid":63102}}"#;
+        let i: Instrument = serde_json::from_str(json).unwrap();
+        assert_eq!((i.protocol, i.baud), (InstrumentProtocol::UsbPdAnalyzer, 0));
+        assert!(i.check().is_ok());
+        assert!(serde_json::to_string(&i).unwrap().contains(r#""protocol":"usbpd-analyzer""#));
+        let mut acked = i.clone();
+        acked.ack_ok = Some("ok".into());
+        assert!(acked.check().unwrap_err().contains("ack_ok"));
+        let mut off = i.clone();
+        off.safe_off = vec!["OFF".into()];
+        assert!(off.check().unwrap_err().contains("safe_off"));
+        let mut serial = load("eload", "1a86:7523");
+        serial.baud = 0;
+        assert!(serial.check().unwrap_err().contains("baud 0"));
+    }
+
+    #[test]
+    fn a_protocol_parses_from_the_name_it_stores() {
+        for p in InstrumentProtocol::ALL {
+            assert_eq!(p.as_str().parse::<InstrumentProtocol>(), Ok(*p));
+            assert_eq!(serde_json::to_string(p).unwrap(), format!("\"{p}\""));
+        }
+        assert_eq!(" USBPD-Analyzer ".parse::<InstrumentProtocol>(), Ok(InstrumentProtocol::UsbPdAnalyzer));
+        assert!("usbtmc2".parse::<InstrumentProtocol>().unwrap_err().contains("scpi, usbpd-analyzer"));
+        assert!(InstrumentProtocol::Scpi.is_serial() && !InstrumentProtocol::UsbPdAnalyzer.is_serial());
     }
 
     #[test]
