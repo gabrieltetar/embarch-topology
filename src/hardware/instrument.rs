@@ -29,15 +29,17 @@ pub enum InstrumentProtocol {
     Scpi,
     #[serde(rename = "usbpd-analyzer")]
     UsbPdAnalyzer,
+    Usbtmc,
 }
 
 impl InstrumentProtocol {
-    pub const ALL: &'static [InstrumentProtocol] = &[InstrumentProtocol::Scpi, InstrumentProtocol::UsbPdAnalyzer];
+    pub const ALL: &'static [InstrumentProtocol] = &[InstrumentProtocol::Scpi, InstrumentProtocol::UsbPdAnalyzer, InstrumentProtocol::Usbtmc];
 
     pub fn as_str(self) -> &'static str {
         match self {
             InstrumentProtocol::Scpi => "scpi",
             InstrumentProtocol::UsbPdAnalyzer => "usbpd-analyzer",
+            InstrumentProtocol::Usbtmc => "usbtmc",
         }
     }
 
@@ -302,7 +304,7 @@ impl Instrument {
             ];
             if let Some((what, _)) = written.iter().find(|(_, set)| *set) {
                 return Err(format!(
-                    "instrument `{}` is a {} and is never written a line, so its {what} would decide nothing; leave it out",
+                    "instrument `{}` speaks {}, which Core never writes a serial line to, so its {what} would decide nothing; leave it out",
                     self.name, self.protocol
                 ));
             }
@@ -708,14 +710,43 @@ mod tests {
     }
 
     #[test]
+    fn a_usbtmc_instrument_has_no_baud_and_takes_no_serial_line_facts() {
+        let json = r#"{"name":"scope","protocol":"usbtmc","port":{"vid":6833,"pid":1301}}"#;
+        let i: Instrument = serde_json::from_str(json).unwrap();
+        assert_eq!((i.protocol, i.baud), (InstrumentProtocol::Usbtmc, 0));
+        assert!(i.check().is_ok());
+        let back: Instrument = serde_json::from_str(&serde_json::to_string(&i).unwrap()).unwrap();
+        assert_eq!(back, i);
+        type Spoil = fn(&mut Instrument);
+        let cases: [(&str, Spoil); 3] = [
+            ("ack_ok", |i| i.ack_ok = Some("OK".into())),
+            ("ack_err", |i| {
+                i.ack_ok = Some("OK".into());
+                i.ack_err = Some("ERR".into());
+            }),
+            ("safe_off", |i| i.safe_off = vec![":STOP".into()]),
+        ];
+        for (field, spoil) in cases {
+            let mut bad = i.clone();
+            spoil(&mut bad);
+            let err = bad.check().unwrap_err();
+            assert!(err.contains("usbtmc") && err.contains("serial line"), "{field}: {err}");
+        }
+        let mut named = i.clone();
+        named.name = "a scope".into();
+        assert!(named.check().is_err());
+    }
+
+    #[test]
     fn a_protocol_parses_from_the_name_it_stores() {
         for p in InstrumentProtocol::ALL {
             assert_eq!(p.as_str().parse::<InstrumentProtocol>(), Ok(*p));
             assert_eq!(serde_json::to_string(p).unwrap(), format!("\"{p}\""));
         }
         assert_eq!(" USBPD-Analyzer ".parse::<InstrumentProtocol>(), Ok(InstrumentProtocol::UsbPdAnalyzer));
-        assert!("usbtmc2".parse::<InstrumentProtocol>().unwrap_err().contains("scpi, usbpd-analyzer"));
-        assert!(InstrumentProtocol::Scpi.is_serial() && !InstrumentProtocol::UsbPdAnalyzer.is_serial());
+        assert!("usbtmc2".parse::<InstrumentProtocol>().unwrap_err().contains("scpi, usbpd-analyzer, usbtmc"));
+        assert_eq!(" USBTMC ".parse::<InstrumentProtocol>(), Ok(InstrumentProtocol::Usbtmc));
+        assert!(InstrumentProtocol::Scpi.is_serial() && !InstrumentProtocol::UsbPdAnalyzer.is_serial() && !InstrumentProtocol::Usbtmc.is_serial());
     }
 
     #[test]
@@ -903,6 +934,37 @@ mod tests {
         in_the_old_table.instruments.push(analyzer("pd"));
         let refused = toml::from_str::<before_analyzers::Store>(&toml::to_string_pretty(&in_the_old_table).unwrap());
         assert!(refused.is_err(), "the layout this table replaces is what an older build cannot read");
+    }
+
+    #[cfg(feature = "hardware")]
+    fn usbtmc_scope(name: &str) -> Instrument {
+        serde_json::from_str(&format!(r#"{{"name":"{name}","protocol":"usbtmc","port":{{"vid":6833,"pid":1301}}}}"#)).unwrap()
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn a_store_holding_a_usbtmc_row_loads_in_an_older_build_and_round_trips() {
+        let mut store: crate::hardware::enrollment::Store = toml::from_str(BENCH_FIXTURE).unwrap();
+        declare_in(&mut store, usbtmc_scope("bench-scope")).unwrap();
+        declare_in(&mut store, analyzer("pd")).unwrap();
+        let text = toml::to_string_pretty(&store).unwrap();
+        assert!(text.contains("[[non_scpi_instruments]]") && text.contains("protocol = \"usbtmc\""), "{text}");
+        let old: before_analyzers::Store = toml::from_str(&text).unwrap();
+        assert_eq!(old.instruments.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["eload"]);
+        assert_eq!((old.boards.len(), old.signals.len(), old.bootload_ports.len()), (1, 1, 1));
+        let back: crate::hardware::enrollment::Store = toml::from_str(&text).unwrap();
+        assert_eq!((back.instruments.len(), back.non_scpi_instruments.len()), (1, 2));
+        let d = declared(&back).unwrap();
+        assert_eq!(d.known.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["eload", "bench-scope", "pd"]);
+        assert_eq!(d.known[1], usbtmc_scope("bench-scope"));
+        let mut again = back;
+        put(&mut again, &d).unwrap();
+        assert_eq!(toml::to_string_pretty(&again).unwrap(), text);
+        assert!(remove_in(&mut again, "bench-scope").unwrap());
+        assert_eq!(declared(&again).unwrap().known.len(), 2);
+        let mut in_the_old_table: crate::hardware::enrollment::Store = toml::from_str(BENCH_FIXTURE).unwrap();
+        in_the_old_table.instruments.push(usbtmc_scope("bench-scope"));
+        assert!(toml::from_str::<before_analyzers::Store>(&toml::to_string_pretty(&in_the_old_table).unwrap()).is_err());
     }
 
     #[cfg(feature = "hardware")]
