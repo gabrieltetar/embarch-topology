@@ -458,40 +458,104 @@ pub fn judge_ack(inst: &Instrument, reply: &str) -> Option<Ack> {
 
 #[cfg(feature = "hardware")]
 mod store {
-    use anyhow::{anyhow, Result};
+    use anyhow::{anyhow, bail, Result};
 
-    use super::super::enrollment;
-    use super::{check_against, find_in, Instrument};
+    use super::super::enrollment::{self, Store};
+    use super::{check_against, find_in, Instrument, InstrumentProtocol};
     use crate::hardware::port::{self, DetectedPort};
 
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct Declared {
+        pub known: Vec<Instrument>,
+        pub unknown: Vec<toml::Table>,
+    }
+
+    fn row_text(row: &toml::Table, key: &str) -> String {
+        row.get(key).and_then(toml::Value::as_str).unwrap_or_default().to_string()
+    }
+
+    pub fn declared(store: &Store) -> Result<Declared> {
+        let mut d = Declared { known: store.instruments.clone(), unknown: Vec::new() };
+        for row in &store.non_scpi_instruments {
+            if row_text(row, "protocol").parse::<InstrumentProtocol>().is_err() {
+                d.unknown.push(row.clone());
+                continue;
+            }
+            let inst: Instrument = toml::Value::Table(row.clone())
+                .try_into()
+                .map_err(|e| anyhow!("instrument `{}` in the non_scpi_instruments table does not parse: {e}", row_text(row, "name")))?;
+            d.known.push(inst);
+        }
+        Ok(d)
+    }
+
+    pub fn put(store: &mut Store, d: &Declared) -> Result<()> {
+        let (scpi, other): (Vec<&Instrument>, Vec<&Instrument>) = d.known.iter().partition(|i| i.protocol == InstrumentProtocol::Scpi);
+        let mut rows = Vec::with_capacity(other.len() + d.unknown.len());
+        for inst in other {
+            match toml::Value::try_from(inst) {
+                Ok(toml::Value::Table(t)) => rows.push(t),
+                Ok(_) => bail!("instrument `{}` did not serialize to a table", inst.name),
+                Err(e) => bail!("instrument `{}` did not serialize: {e}", inst.name),
+            }
+        }
+        rows.extend(d.unknown.iter().cloned());
+        store.instruments = scpi.into_iter().cloned().collect();
+        store.non_scpi_instruments = rows;
+        Ok(())
+    }
+
     pub fn list() -> Result<Vec<Instrument>> {
-        Ok(enrollment::load_store()?.instruments)
+        Ok(declared(&enrollment::load_store()?)?.known)
     }
 
     pub fn get(name: &str) -> Result<Option<Instrument>> {
-        Ok(enrollment::load_store()?.instruments.into_iter().find(|i| i.name == name))
+        Ok(list()?.into_iter().find(|i| i.name == name))
+    }
+
+    pub fn declare_in(store: &mut Store, inst: Instrument) -> Result<()> {
+        inst.check().map_err(anyhow::Error::msg)?;
+        let mut d = declared(store)?;
+        if let Some(row) = d.unknown.iter().find(|r| row_text(r, "name") == inst.name) {
+            bail!(
+                "instrument `{}` is declared with protocol `{}`, which this build does not know; remove it before declaring the name again",
+                inst.name,
+                row_text(row, "protocol")
+            );
+        }
+        check_against(&inst, &d.known).map_err(anyhow::Error::msg)?;
+        match d.known.iter_mut().find(|i| i.name == inst.name) {
+            Some(slot) => *slot = inst,
+            None => d.known.push(inst),
+        }
+        put(store, &d)
+    }
+
+    pub fn remove_in(store: &mut Store, name: &str) -> Result<bool> {
+        let mut d = declared(store)?;
+        let before = d.known.len() + d.unknown.len();
+        d.known.retain(|i| i.name != name);
+        d.unknown.retain(|r| row_text(r, "name") != name);
+        if d.known.len() + d.unknown.len() == before {
+            return Ok(false);
+        }
+        put(store, &d)?;
+        Ok(true)
     }
 
     /// Insert, or replace the one of the same name. Refused when the
     /// declaration fails [`Instrument::check`] or one port could match it and
     /// another instrument both.
     pub fn declare(inst: Instrument) -> Result<()> {
-        inst.check().map_err(anyhow::Error::msg)?;
         let mut store = enrollment::load_store()?;
-        check_against(&inst, &store.instruments).map_err(anyhow::Error::msg)?;
-        match store.instruments.iter_mut().find(|i| i.name == inst.name) {
-            Some(slot) => *slot = inst,
-            None => store.instruments.push(inst),
-        }
+        declare_in(&mut store, inst)?;
         enrollment::save_store(&store)
     }
 
     /// Removes `name`. `Ok(false)` if nothing was declared under it.
     pub fn remove(name: &str) -> Result<bool> {
         let mut store = enrollment::load_store()?;
-        let before = store.instruments.len();
-        store.instruments.retain(|i| i.name != name);
-        if store.instruments.len() == before {
+        if !remove_in(&mut store, name)? {
             return Ok(false);
         }
         enrollment::save_store(&store)?;
@@ -507,7 +571,7 @@ mod store {
 }
 
 #[cfg(feature = "hardware")]
-pub use store::{declare, find_port, get, list, remove};
+pub use store::{declare, declare_in, declared, find_port, get, list, put, remove, remove_in, Declared};
 
 #[cfg(test)]
 mod tests {
@@ -767,5 +831,133 @@ mod tests {
         let older: Store = toml::from_str("boards = []\nsignals = []\n").unwrap();
         assert!(older.instruments.is_empty());
         assert!(!toml::to_string_pretty(&older).unwrap().contains("instruments"));
+    }
+
+    #[cfg(feature = "hardware")]
+    const BENCH_FIXTURE: &str = "[[boards]]\nprobe_serial = \"000852006107\"\nrole = \"dut\"\nname = \"reference-dut-fw\"\nchip = \"nRF54L15\"\n\n[[signals]]\nname = \"console\"\norigin_role = \"dut\"\ndirection = \"bidirectional\"\n\n[signals.route]\nkind = \"direct\"\nport_serial = \"FT9ABCDE\"\n\n[[bootload_ports]]\nrole = \"dut\"\n\n[bootload_ports.app]\nvid = 12259\npid = 256\n\n[bootload_ports.bootloader]\nvid = 12259\npid = 257\n\n[[instruments]]\nname = \"eload\"\nprotocol = \"scpi\"\nbaud = 9600\nwrite_terminator = \"\\n\"\nread_terminator = \"\\r\\n\"\nmin_interval_ms = 200\nsafe_off = [\"INP OFF\"]\n\n[instruments.port]\nvid = 6790\npid = 29987\n";
+
+    #[cfg(feature = "hardware")]
+    fn analyzer(name: &str) -> Instrument {
+        serde_json::from_str(&format!(r#"{{"name":"{name}","protocol":"usbpd-analyzer","port":{{"vid":1204,"pid":63102}}}}"#)).unwrap()
+    }
+
+    #[cfg(feature = "hardware")]
+    fn with_analyzer() -> String {
+        let mut store: crate::hardware::enrollment::Store = toml::from_str(BENCH_FIXTURE).unwrap();
+        declare_in(&mut store, analyzer("pd")).unwrap();
+        toml::to_string_pretty(&store).unwrap()
+    }
+
+    #[cfg(feature = "hardware")]
+    mod before_analyzers {
+        use crate::hardware::bootload::{BootloadPorts, UsbPortId};
+        use crate::hardware::enrollment::EnrolledBoard;
+        use crate::hardware::signal::SignalLink;
+        use serde::Deserialize;
+
+        #[derive(Debug, Default, Deserialize, PartialEq)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Protocol {
+            #[default]
+            Scpi,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Instrument {
+            pub name: String,
+            #[serde(default)]
+            pub protocol: Protocol,
+            pub port: UsbPortId,
+            pub baud: u32,
+            #[serde(default)]
+            pub safe_off: Vec<String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Store {
+            #[serde(default)]
+            pub boards: Vec<EnrolledBoard>,
+            #[serde(default)]
+            pub signals: Vec<SignalLink>,
+            #[serde(default)]
+            pub bootload_ports: Vec<BootloadPorts>,
+            #[serde(default)]
+            pub instruments: Vec<Instrument>,
+        }
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn a_store_holding_an_analyzer_loads_in_a_build_that_knows_only_scpi() {
+        let text = with_analyzer();
+        assert!(text.contains("[[non_scpi_instruments]]"), "{text}");
+        let old: before_analyzers::Store = toml::from_str(&text).unwrap();
+        assert_eq!((old.boards.len(), old.signals.len(), old.bootload_ports.len()), (1, 1, 1));
+        assert_eq!(old.boards[0].probe_serial.as_deref(), Some("000852006107"));
+        assert_eq!(old.signals[0].name, "console");
+        assert_eq!(old.instruments.len(), 1);
+        let eload = &old.instruments[0];
+        assert_eq!((eload.name.as_str(), &eload.protocol, eload.baud, eload.port.vid), ("eload", &before_analyzers::Protocol::Scpi, 9600, 6790));
+        assert_eq!(eload.safe_off, ["INP OFF"]);
+        let mut in_the_old_table: crate::hardware::enrollment::Store = toml::from_str(BENCH_FIXTURE).unwrap();
+        in_the_old_table.instruments.push(analyzer("pd"));
+        let refused = toml::from_str::<before_analyzers::Store>(&toml::to_string_pretty(&in_the_old_table).unwrap());
+        assert!(refused.is_err(), "the layout this table replaces is what an older build cannot read");
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn an_analyzer_round_trips_through_the_two_tables() {
+        let back: crate::hardware::enrollment::Store = toml::from_str(&with_analyzer()).unwrap();
+        assert_eq!(back.instruments.len(), 1, "only scpi in the old table");
+        let d = declared(&back).unwrap();
+        assert_eq!(d.known.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["eload", "pd"]);
+        assert_eq!(d.known[1], analyzer("pd"));
+        assert!(d.unknown.is_empty());
+        let mut again = back;
+        put(&mut again, &d).unwrap();
+        assert_eq!(toml::to_string_pretty(&again).unwrap(), with_analyzer());
+        assert!(remove_in(&mut again, "pd").unwrap());
+        assert_eq!(toml::to_string_pretty(&again).unwrap(), toml::to_string_pretty(&toml::from_str::<crate::hardware::enrollment::Store>(BENCH_FIXTURE).unwrap()).unwrap());
+        assert!(!remove_in(&mut again, "pd").unwrap());
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn a_scpi_only_store_reads_and_writes_unchanged() {
+        let written = toml::to_string_pretty(&toml::from_str::<crate::hardware::enrollment::Store>(BENCH_FIXTURE).unwrap()).unwrap();
+        let mut store: crate::hardware::enrollment::Store = toml::from_str(&written).unwrap();
+        let d = declared(&store).unwrap();
+        assert_eq!(d.known.len(), 1);
+        put(&mut store, &d).unwrap();
+        let rewritten = toml::to_string_pretty(&store).unwrap();
+        assert_eq!(rewritten, written);
+        assert!(!rewritten.contains("non_scpi_instruments"));
+        let mut moved = store;
+        moved.instruments.push(analyzer("pd"));
+        let d = declared(&moved).unwrap();
+        put(&mut moved, &d).unwrap();
+        assert_eq!((moved.instruments.len(), moved.non_scpi_instruments.len()), (1, 1), "a non-scpi row is written to its own table");
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn a_protocol_this_build_does_not_know_is_kept_hidden_and_written_back() {
+        let future = format!("{BENCH_FIXTURE}\n[[non_scpi_instruments]]\nbaud = 0\nname = \"scope\"\nprotocol = \"some-later-protocol\"\n\n[non_scpi_instruments.port]\npid = 1\nvid = 2\n");
+        let mut store: crate::hardware::enrollment::Store = toml::from_str(&future).unwrap();
+        let d = declared(&store).unwrap();
+        assert_eq!((d.known.len(), d.unknown.len()), (1, 1));
+        assert!(declare_in(&mut store, analyzer("scope")).unwrap_err().to_string().contains("some-later-protocol"));
+        declare_in(&mut store, analyzer("pd")).unwrap();
+        let text = toml::to_string_pretty(&store).unwrap();
+        assert!(text.contains("some-later-protocol") && text.contains("usbpd-analyzer"), "{text}");
+        let reread = declared(&toml::from_str(&text).unwrap()).unwrap();
+        assert_eq!((reread.known.len(), reread.unknown.len()), (2, 1));
+        let mut broken: crate::hardware::enrollment::Store = toml::from_str(BENCH_FIXTURE).unwrap();
+        let mut row = toml::Table::new();
+        row.insert("name".into(), toml::Value::String("pd".into()));
+        row.insert("protocol".into(), toml::Value::String("usbpd-analyzer".into()));
+        broken.non_scpi_instruments.push(row);
+        assert!(declared(&broken).unwrap_err().to_string().contains("`pd`"));
     }
 }

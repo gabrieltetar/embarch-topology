@@ -167,6 +167,8 @@ pub struct Store {
     /// `bootload_ports`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instruments: Vec<super::instrument::Instrument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_scpi_instruments: Vec<toml::Table>,
     /// The USB identity of the dev-bench's control port (EMB-472), for a
     /// bench whose control link is not a SEGGER J-Link UART. Absent means
     /// detection by [`super::port::SEGGER_VID`] as before, and a store that
